@@ -1,1 +1,85 @@
-sha256sum -c novaos-1.0-amd64.hybrid.iso.sha256
+name: Fabrication ISO NovaOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version NovaOS"
+        default: "1.0"
+        required: true
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-iso
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Libérer de l'espace disque
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" \
+            /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h / /mnt
+
+      - name: Outils de fabrication
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            live-build debootstrap squashfs-tools xorriso isolinux \
+            syslinux-common syslinux-efi grub-pc-bin grub-efi-amd64-bin \
+            mtools dosfstools debian-archive-keyring
+
+      - name: Préparer l'atelier
+        run: |
+          sudo mkdir -p /mnt/novaos-build
+          sudo chown "$USER" /mnt/novaos-build
+
+      - name: Compiler l'ISO
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          NOVAOS_DIR: /mnt/novaos-build
+          NOVAOS_VER: ${{ inputs.version || '1.0' }}
+        run: sudo --preserve-env=DEBIAN_FRONTEND,NOVAOS_DIR,NOVAOS_VER bash ./novaos-build.sh
+
+      - name: Récupérer et vérifier
+        run: |
+          mkdir -p out
+          cp /mnt/novaos-build/novaos-*.iso* out/
+          cd out && sha256sum -c *.sha256
+          ls -lh
+
+      - name: Publier l'artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: novaos-iso
+          path: out/
+          retention-days: 30
+          compression-level: 0
+
+      - name: Découper pour la release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: split -b 1900M out/novaos-*.iso out/novaos.iso.part.
+
+      - name: Publier la release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.part.*
+          body: |
+            Découper puis assembler :
+            ```
+            cat novaos.iso.part.* > novaos.iso
+            sha256sum -c novaos.iso.sha256
+            ```
